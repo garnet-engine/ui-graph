@@ -167,25 +167,29 @@ describe UG::GraphEditor do
   it "adds nodes from the keyboard search and navigates results" do
     with_driver do |host, driver|
       driver.click_at(600, 400)
+      driver.type("o").should be_false
+      driver.key(Garnet::Input::Key::W).should be_false
+      host.editor.search_open?.should be_false
+      driver.key(Garnet::Input::Key::Space).should be_true
       driver.type("o").should be_true
       host.editor.search_open?.should be_true
-      driver.command(:backspace)
+      driver.key(Garnet::Input::Key::Backspace)
       host.editor.search_query.should eq("")
       count = host.editor.search_results.size
       count.should eq(4)
-      driver.command(:down)
-      driver.command(:down)
+      driver.key(Garnet::Input::Key::Down)
+      driver.key(Garnet::Input::Key::Down)
       host.editor.search_index.should eq(2)
-      driver.command(:up)
+      driver.key(Garnet::Input::Key::Up)
       host.editor.search_index.should eq(1)
       chosen = host.editor.search_results[1].type.id
-      driver.command(:newline)
+      driver.key(Garnet::Input::Key::Enter)
       host.graph.nodes.map(&.type).count(chosen).should be >= 1
       host.editor.search_open?.should be_false
 
-      driver.type(" ")
+      driver.key(Garnet::Input::Key::Space).should be_true
       host.editor.search_open?.should be_true
-      driver.command(:escape)
+      driver.key(Garnet::Input::Key::Escape)
       host.editor.search_open?.should be_false
     end
   end
@@ -216,7 +220,7 @@ describe UG::GraphEditor do
   it "adds to the selection with the modifier and toggles a selected node off" do
     with_driver do |host, driver|
       driver.click("graph-node:k")
-      host.editor.selection_modifier = true
+      driver.modifiers = Garnet::Input::Modifiers::Shift
       driver.click("graph-node:mul")
       host.editor.selection.nodes.should eq(Set{"k", "mul"})
       driver.click("graph-node:k")
@@ -230,27 +234,27 @@ describe UG::GraphEditor do
   it "deletes, copies, pastes, cuts and duplicates through keyboard commands, and routes undo to the host" do
     with_driver do |host, driver|
       driver.click("graph-node:mul")
-      driver.command(:delete)
+      driver.key(Garnet::Input::Key::Delete)
       host.graph.node?("mul").should be_nil
       host.graph.edges.should be_empty
-      driver.command(:undo)
+      driver.shortcut(Garnet::Input::Key::Z).should be_true
       host.graph.node?("mul").should_not be_nil
       host.graph.edges.size.should eq(1)
-      driver.command(:redo)
+      driver.shortcut(Garnet::Input::Key::Z, shift: true)
       host.graph.node?("mul").should be_nil
-      driver.command(:undo)
+      driver.shortcut(Garnet::Input::Key::Z)
 
-      driver.command(:select_all)
+      driver.shortcut(Garnet::Input::Key::A)
       host.editor.selection.nodes.size.should eq(3)
       text = must(driver.copy)
       driver.move(100, 300)
-      driver.type(text).should be_true
+      driver.paste(text).should be_true
       host.graph.nodes.size.should eq(6)
       host.editor.selection.nodes.should eq(Set{"k_2", "mul_2", "out_2"})
       host.graph.edges_into(port("mul_2.a")).map(&.from).should eq([port("k_2.value")])
       host.graph.node("k_2").x.should be_close(100.0, 0.001)
 
-      driver.command(:duplicate_line)
+      driver.shortcut(Garnet::Input::Key::D)
       host.graph.nodes.size.should eq(9)
       cut = must(driver.cut)
       cut.should contain("garnet-ui-graph-clipboard-v1")
@@ -260,24 +264,24 @@ describe UG::GraphEditor do
 
   it "nudges with arrow keys and walks nodes with tab" do
     with_driver do |host, driver|
-      driver.key(:tab)
+      driver.key(Garnet::Input::Key::Tab)
       driver.find!("graph-canvas").focused.should be_true
       host.editor.selection.empty?.should be_true
-      driver.key(:tab)
+      driver.key(Garnet::Input::Key::Tab)
       host.editor.selection.nodes.should eq(Set{"k"})
-      driver.key(:tab)
+      driver.key(Garnet::Input::Key::Tab)
       host.editor.selection.nodes.should eq(Set{"mul"})
-      driver.key(:tab)
+      driver.key(Garnet::Input::Key::Tab)
       host.editor.selection.nodes.should eq(Set{"out"})
-      driver.command(:right)
+      driver.key(Garnet::Input::Key::Right)
       host.graph.node("out").x.should eq(490.0)
-      driver.command(:down, extend_selection: true)
+      driver.key(Garnet::Input::Key::Down, Garnet::Input::Modifiers::Shift)
       host.graph.node("out").y.should eq(160.0)
-      driver.command(:newline)
+      driver.key(Garnet::Input::Key::Enter)
       host.activated.should eq(["out"])
-      driver.command(:escape).should be_true
+      driver.key(Garnet::Input::Key::Escape).should be_true
       host.editor.selection.empty?.should be_true
-      driver.command(:escape).should be_false
+      driver.key(Garnet::Input::Key::Escape).should be_false
     end
   end
 
@@ -337,20 +341,18 @@ describe UG::GraphEditor do
       editor = host.editor
       driver.wheel(400, 250, 30, 10)
       {editor.origin_x, editor.origin_y}.should eq({10.0, 30.0})
-      editor.zoom_modifier = true
+      driver.modifiers = Garnet::UI.primary_modifier
       anchor = editor.to_graph(400.0, 250.0)
       driver.wheel(400, 250, -40)
       editor.zoom.should be > 1.0
       after = editor.to_graph(400.0, 250.0)
       after[0].should be_close(anchor[0], 0.001)
       after[1].should be_close(anchor[1], 0.001)
-      editor.zoom_modifier = false
-
-      editor.pan_modifier = true
+      driver.modifiers = Garnet::Input::Modifiers::Alt
       before = {editor.origin_x, editor.origin_y}
       driver.drag({300, 300}, {350, 300})
       editor.origin_x.should be_close(before[0] - 50 / editor.zoom, 0.001)
-      editor.pan_modifier = false
+      driver.modifiers = Garnet::Input::Modifiers::None
       host.batches.should be_empty
 
       editor.frame_all
@@ -399,16 +401,28 @@ describe UG::GraphEditor do
     end
   end
 
+  it "leaves undo shortcuts to the application when no undo hook is set" do
+    graph = UG::Graph.new(editor_registry)
+    graph.apply([UG::AddNode.new("k", "constant", 0.0, 0.0)])
+    driver = UG::GraphTestDriver.new(UG::GraphEditor.new(graph, editor_family), 400, 300)
+    driver.click("graph-node:k")
+    driver.shortcut(Garnet::Input::Key::Z).should be_false
+    driver.shortcut(Garnet::Input::Key::S).should be_false
+    driver.ui.router.editing_text?.should be_false
+  ensure
+    driver.try &.close
+  end
+
   it "lets focus leave the canvas when tab passes the last node" do
     with_driver do |host, driver|
       host.editor.select_items(["out"])
       driver.click("graph-node:out")
-      driver.key(:tab)
+      driver.key(Garnet::Input::Key::Tab)
       host.editor.selection.empty?.should be_true
     end
   end
 
-  it "follows graph changes made outside the editor after sync" do
+  it "follows graph changes made outside the editor without a host sync" do
     with_driver do |host, driver|
       host.editor.select_items(["mul"])
       host.graph.apply([UG::RemoveNode.new("mul"), UG::AddNode.new("fresh", "constant", 100.0, 300.0)])
@@ -430,7 +444,7 @@ describe UG::GraphEditor do
     driver.find!("graph-node:k").bounds.height.should be > 60
     previewed.should contain("k")
     driver.click("graph-node:k")
-    driver.command(:delete)
+    driver.key(Garnet::Input::Key::Delete)
     graph.node?("k").should be_nil
   ensure
     driver.try &.close

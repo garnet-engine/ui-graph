@@ -62,13 +62,26 @@ module Garnet::UIGraph
   # host applies it (through its undo history or `SceneData::AssetDocument`).
   # Without `#on_edit` the editor applies batches to the graph directly.
   #
-  # Rendering and hit testing read the graph every frame. Call `#sync` once
-  # per frame before layout so the accessibility overlay (one semantic node
-  # per graph item, with `graph-node:<id>`, `graph-port:<node>:<port>`, …
-  # test ids) follows changes made outside the editor; it is cheap when
-  # nothing changed.
+  # Rendering and hit testing read the graph every frame. The accessibility
+  # overlay (one semantic node per graph item, with `graph-node:<id>`,
+  # `graph-port:<node>:<port>`, … test ids) follows changes made outside the
+  # editor by itself: a `UI::BeforeLayout` hook calls `#sync` before each
+  # layout, which is cheap when nothing changed.
+  #
+  # Modifiers come from the pointer events: Shift or the command modifier
+  # (⌘/Ctrl) adds to or toggles the selection, Alt-drag pans,
+  # and the command modifier makes the wheel zoom.
+  #
+  # Keyboard (while the canvas has focus, as a `UI::KeyInputHandler`): arrows
+  # nudge the selection (Shift: five grid steps), Enter activates the
+  # selected node or opens the search popup, Space opens it, Tab and
+  # Shift-Tab walk nodes, Delete and Backspace remove, ⌘/Ctrl-A selects all,
+  # -D duplicates, -Z and -Shift-Z (or -Y) call `#on_undo`/`#on_redo`, and
+  # Escape cancels a drag, closes the popup or clears the selection. Other
+  # keys reach the application's shortcuts. While the popup is open typed
+  # text filters it.
   class GraphEditor
-    include UI::TextInputHandler
+    include UI::KeyInputHandler
 
     alias U = Garnet::UI
     alias L = Garnet::Layout
@@ -121,11 +134,6 @@ module Garnet::UIGraph
     # Optional highlight per node, read every frame (live debugging: the nodes that fired).
     property node_highlight : Proc(Node, Garnet::Color?)?
 
-    # Pointer events carry no modifier keys, so the host mirrors them here:
-    # add to or toggle the selection, pan by dragging, zoom with the wheel.
-    property? selection_modifier = false
-    property? pan_modifier = false
-    property? zoom_modifier = false
     # Grid that moved and new nodes snap to, in graph units; 0 disables it.
     property snap = 0.0
     property? minimap = true
@@ -172,15 +180,18 @@ module Garnet::UIGraph
     @overlay : Entity
     @overlay_key : Tuple(UInt64, UInt64, UInt64, UInt64, Float64, Float64)?
     @screen_offset = {0.0, 0.0}
+    # Modifiers of the pointer press being handled.
+    @modifiers = Input::Modifiers::None
 
     def initialize(@graph : Graph, @family : Text::FontFamily, @style : EditorStyle = EditorStyle.new,
                    layout : L::Style = L::Style.new(grow: 1, min_width: 0, min_height: 0, basis: 0))
       @entity = U::Widgets.panel(U::Style.new(layout: layout, background: @style.background, clip: true, rounded_clip: false))
       @overlay = GraphEditor.overlay_root
       @entity << U::Interactive.new
-      @entity << U::TextInputHost.new(self)
+      @entity << U::KeyInputHost.new(self)
+      @entity << U::BeforeLayout.new { sync }
       @entity << U::Semantics.new(:image, "Node graph", test_id: "graph-canvas")
-      @entity << U::WheelHandler.new { |pointer_x, pointer_y, delta_x, delta_y| wheel(pointer_x, pointer_y, delta_x, delta_y) }
+      @entity << U::WheelHandler.event { |wheel| wheel(wheel) }
       @entity << U::ContentPaint.new { |canvas, width, height| paint(canvas, width, height) }
       @entity << @overlay
       wire_pointer
@@ -559,49 +570,79 @@ module Garnet::UIGraph
       @last_click = nil
     end
 
-    # --- Keyboard (UI::TextInputHandler) -----------------------------------------
+    # --- Keyboard (UI::KeyInputHandler) ------------------------------------------
+
+    # Typed text goes to the search popup while it is open.
+    def accepts_text? : Bool
+      @search_open
+    end
 
     def insert_text(value : String) : Bool
-      if @search_open
-        self.search_query = @search_query + value.gsub(/[\r\n\t]/, "")
-        return true
-      end
-      return true if paste(value)
-      text = value.strip
-      return false if text.includes?('\n') || text.size > 64
-      open_search(query: text)
+      return false unless @search_open
+      self.search_query = @search_query + value.gsub(/[\r\n\t]/, "")
       true
     end
 
-    def handle_command(command : U::TextCommand, extend_selection : Bool) : Bool
-      return search_command(command) if @search_open
-      step = extend_selection ? style.grid_size * 5 : {style.grid_size / 2, snap}.max
-      case command
-      when .left?    then nudge(-step, 0.0)
-      when .right?   then nudge(step, 0.0)
-      when .up?      then nudge(0.0, -step)
-      when .down?    then nudge(0.0, step)
-      when .newline? then activate_selection
-      when .escape?  then handle_escape
-      when .tab?     then handle_tab(false)
-      when .backtab? then handle_tab(true)
-      else                edit_command(command)
+    # Pastes clipboard text: graph items copied by `#copy_selection`, or a
+    # search query while the popup is open.
+    def paste_text(value : String) : Bool
+      return insert_text(value) if @search_open
+      paste(value)
+    end
+
+    def handle_key(stroke : U::KeyStroke) : Bool
+      return false if stroke.release?
+      return search_key(stroke) if @search_open
+      stroke.primary? ? command_key(stroke) : plain_key(stroke)
+    end
+
+    # ⌘/Ctrl shortcuts; undo and redo only claim the key with a hook set.
+    private def command_key(stroke : U::KeyStroke) : Bool
+      case stroke.key
+      when .a? then select_all_key
+      when .d? then duplicate_selection
+      when .z? then call_hook(stroke.shift? ? on_redo : on_undo)
+      when .y? then call_hook(on_redo)
+      else          false
       end
     end
 
-    private def edit_command(command : U::TextCommand) : Bool
-      case command
-      when .delete?, .backspace?
-        delete_selection
-        true
-      when .select_all?
-        select_all
-        true
-      when .undo?           then call_hook(on_undo)
-      when .redo?           then call_hook(on_redo)
-      when .duplicate_line? then duplicate_selection
-      else                       false
+    private def plain_key(stroke : U::KeyStroke) : Bool
+      case stroke.key
+      when .left?, .right?, .up?, .down? then nudge_key(stroke)
+      when .enter?, .kp_enter?           then activate_selection
+      when .escape?                      then handle_escape
+      when .tab?                         then handle_tab(stroke.shift?)
+      when .delete?, .backspace?         then delete_key
+      when .space?                       then search_key_open
+      else                                    false
       end
+    end
+
+    private def nudge_key(stroke : U::KeyStroke) : Bool
+      step = stroke.shift? ? style.grid_size * 5 : {style.grid_size / 2, snap}.max
+      case stroke.key
+      when .left?  then nudge(-step, 0.0)
+      when .right? then nudge(step, 0.0)
+      when .up?    then nudge(0.0, -step)
+      else              nudge(0.0, step)
+      end
+    end
+
+    # Space opens the search popup.
+    private def search_key_open : Bool
+      open_search unless dragging?
+      true
+    end
+
+    private def delete_key : Bool
+      delete_selection
+      true
+    end
+
+    private def select_all_key : Bool
+      select_all
+      true
     end
 
     # Enter: activates the one selected node, or opens the search popup.
@@ -614,23 +655,25 @@ module Garnet::UIGraph
       true
     end
 
-    private def search_command(command : U::TextCommand) : Bool
+    # Keys while the search popup is open; it keeps every other key too
+    # (typed characters arrive as text), except command shortcuts.
+    private def search_key(stroke : U::KeyStroke) : Bool
       count = search_results.size
-      case command
+      case stroke.key
       when .up?
         @search_index = count > 0 ? (@search_index - 1) % count : 0
         @search_revision += 1
       when .down?
         @search_index = count > 0 ? (@search_index + 1) % count : 0
         @search_revision += 1
-      when .newline?, .tab?
+      when .enter?, .kp_enter?, .tab?
         accept_search
       when .backspace?
         self.search_query = @search_query.rchop unless @search_query.empty?
       when .escape?
         close_search
       else
-        return command.undo? || command.redo? ? false : true
+        return !stroke.primary?
       end
       sync
       true
@@ -699,7 +742,8 @@ module Garnet::UIGraph
       state = @entity[U::Interactive].state
       state.on(:pointer_down) do |event|
         next unless point = local(event)
-        event.defer { pointer_down(*point) }
+        modifiers = event.modifiers
+        event.defer { pointer_down(*point, modifiers) }
       end
       state.on(:pointer_move) do |event|
         next unless point = local(event)
@@ -719,9 +763,10 @@ module Garnet::UIGraph
       {point[0].to_f64, point[1].to_f64}
     end
 
-    private def wheel(x : Float32, y : Float32, dx : Float32, dy : Float32) : Tuple(Float32, Float32)
-      sx, sy = x - @screen_offset[0], y - @screen_offset[1]
-      if zoom_modifier?
+    private def wheel(wheel : U::Wheel) : Tuple(Float32, Float32)
+      dx, dy = wheel.delta_x, wheel.delta_y
+      sx, sy = wheel.x - @screen_offset[0], wheel.y - @screen_offset[1]
+      if wheel.primary?
         zoom_at(sx, sy, 1.1 ** (-dy / 40.0))
       else
         pan(-dx.to_f64, -dy.to_f64)
@@ -730,9 +775,10 @@ module Garnet::UIGraph
       {dx, dy}
     end
 
-    # Handles a press at canvas point (*x*, *y*). Public so hosts can route
-    # pointer input that bypasses `UI::Router`.
-    def pointer_down(x : Float64, y : Float64) : Nil
+    # Handles a press at canvas point (*x*, *y*) with *modifiers* held.
+    # Public so hosts can route pointer input that bypasses `UI::Router`.
+    def pointer_down(x : Float64, y : Float64, modifiers : Input::Modifiers = Input::Modifiers::None) : Nil
+      @modifiers = modifiers
       @pointer = {x, y}
       @pointer_known = true
       @press = {x, y}
@@ -744,7 +790,7 @@ module Garnet::UIGraph
         close_search
         target = hit(x, y)
       end
-      if pan_modifier?
+      if pan_gesture?
         start_pan
         return
       end
@@ -776,7 +822,7 @@ module Garnet::UIGraph
     end
 
     private def press_edge(edge : Edge) : Nil
-      if selection_modifier?
+      if extend_selection?
         edges = selection.edges.dup
         edges.includes?(edge) ? edges.delete(edge) : edges.add(edge)
         select_items(selection.nodes, selection.groups, selection.comments, edges)
@@ -801,8 +847,8 @@ module Garnet::UIGraph
 
     private def start_box_select : Nil
       @drag = DragKind::BoxSelect
-      @box_base = selection_modifier? ? {selection.nodes.dup, selection.comments.dup} : {Set(String).new, Set(String).new}
-      select_items unless selection_modifier?
+      @box_base = extend_selection? ? {selection.nodes.dup, selection.comments.dup} : {Set(String).new, Set(String).new}
+      select_items unless extend_selection?
     end
 
     def pointer_move(x : Float64, y : Float64) : Nil
@@ -887,6 +933,16 @@ module Garnet::UIGraph
       double
     end
 
+    # Shift or the command modifier adds to or toggles the selection.
+    private def extend_selection? : Bool
+      @modifiers.shift? || @modifiers.includes?(U.primary_modifier)
+    end
+
+    # Alt-drag pans.
+    private def pan_gesture? : Bool
+      @modifiers.alt?
+    end
+
     private def start_pan : Nil
       @drag = DragKind::Pan
       @pan_start = {origin_x, origin_y}
@@ -898,7 +954,7 @@ module Garnet::UIGraph
             when :group then selection.groups
             else             selection.comments
             end
-      if selection_modifier?
+      if extend_selection?
         if set.includes?(id)
           @toggle_on_release = id if kind == :node
         else

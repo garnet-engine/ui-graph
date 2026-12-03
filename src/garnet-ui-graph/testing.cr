@@ -21,11 +21,8 @@ module Garnet::UIGraph
       refresh
     end
 
-    # Syncs the editor (as a host does each frame) and lays out again.
+    # Lays out again (the editor syncs its overlay before each layout).
     def refresh : UI::Frame
-      editor.sync
-      ui.refresh
-      editor.sync
       ui.refresh
     end
 
@@ -44,18 +41,25 @@ module Garnet::UIGraph
       {bounds.x + bounds.width / 2, bounds.y + bounds.height / 2}
     end
 
+    # Modifiers held for the following pointer gestures (Shift to extend
+    # the selection, Alt to pan, the command modifier to zoom with the wheel).
+    property modifiers : Input::Modifiers = Input::Modifiers::None
+
     def press(x : Number, y : Number) : Nil
+      ui.router.modifiers = modifiers
       ui.router.move(x.to_f32, y.to_f32)
       ui.router.down
       refresh
     end
 
     def move(x : Number, y : Number) : Nil
+      ui.router.modifiers = modifiers
       ui.router.move(x.to_f32, y.to_f32)
       refresh
     end
 
     def release : Nil
+      ui.router.modifiers = modifiers
       ui.router.up
       refresh
     end
@@ -106,18 +110,26 @@ module Garnet::UIGraph
       handled
     end
 
-    def command(command : UI::TextCommand, extend_selection : Bool = false) : Bool
-      handled = ui.router.text_command(command, extend_selection)
+    # Presses *key* with *modifiers* the way a host routes it (see
+    # `UI::TestDriver#press`) and reports whether the UI claimed it.
+    def key(key : Input::Key, modifiers : Input::Modifiers = Input::Modifiers::None) : Bool
+      ui.press(key, modifiers)
+    end
+
+    # Presses *key* with the command modifier (⌘ on macOS, Ctrl elsewhere).
+    def shortcut(key : Input::Key, shift : Bool = false) : Bool
+      key(key, shift ? UI.primary_modifier | Input::Modifiers::Shift : UI.primary_modifier)
+    end
+
+    # Pastes clipboard *text* into the focused canvas.
+    def paste(text : String) : Bool
+      handled = ui.router.paste_text(text)
       refresh
       handled
     end
 
-    def key(key : Symbol) : Nil
-      ui.key(key)
-      refresh
-    end
-
     def wheel(x : Number, y : Number, delta_y : Number, delta_x : Number = 0) : Nil
+      ui.router.modifiers = modifiers
       ui.router.move(x.to_f32, y.to_f32)
       ui.router.wheel(x.to_f32, y.to_f32, delta_y.to_f32, delta_x.to_f32)
       refresh

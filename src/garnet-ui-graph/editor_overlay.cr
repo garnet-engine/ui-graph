@@ -1,8 +1,8 @@
 module Garnet::UIGraph
   class GraphEditor
     # Brings the accessibility overlay and selection in line with the graph
-    # and view. Hosts call it once per frame before layout; it does nothing
-    # when neither changed.
+    # and view. The editor's `UI::BeforeLayout` hook calls it before each
+    # layout; it does nothing when neither changed.
     def sync : Nil
       if box = @entity[U::Box]?
         @viewport_width, @viewport_height = box.rect.width.to_f64, box.rect.height.to_f64

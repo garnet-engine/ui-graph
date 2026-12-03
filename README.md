@@ -150,12 +150,11 @@ editor.on_redo = -> { document.redo; nil }
 editor.node_preview = ->(node : UIGraph::Node) { thumbnails[node.id]? }
 editor.preview_height = 64.0
 dock_panel_content << editor.entity
-
-# every frame, before layout:
-editor.selection_modifier = shift_held
-editor.zoom_modifier = command_held
-editor.sync
 ```
+
+The editor needs no per-frame calls: modifiers come with the pointer
+events, and a `UI::BeforeLayout` hook brings the accessibility overlay up
+to date before each layout. `editor.sync` still runs it on demand.
 
 - **Edits are operations.** Each gesture produces one batch for `on_edit`,
   and the host applies it, through its own undo history or document.
@@ -166,8 +165,8 @@ editor.sync
   `Selection#revision`. Hosts poll `editor.selection` and its `revision` for
   an inspector, and `node_highlight` is called each frame for live
   debugging.
-- **Canvas.** Wheel to pan, the wheel with `zoom_modifier` to zoom about the
-  pointer, and drag with `pan_modifier` to pan. `frame_all`,
+- **Canvas.** Wheel to pan, ⌘/Ctrl-wheel to zoom about the pointer, and
+  Alt-drag to pan. `frame_all`,
   `frame_selection` and a clickable minimap are also available.
 - **Nodes and wires.** Nodes have colored port pins and bezier edges colored
   by type. Drag from a pin to connect, with live feedback: compatible pins
@@ -177,29 +176,31 @@ editor.sync
   picks up its wire to move or remove it. Dropping a wire on empty canvas
   opens search filtered by the port's type, and accepting a result connects
   it.
-- **Selection.** Click to select, add with `selection_modifier`, box-select
+- **Selection.** Click to select, Shift- or ⌘/Ctrl-click to add or toggle, box-select
   by dragging on empty canvas, and drag to move the whole selection as one
   `move_nodes` (snapped when `snap > 0`). Click an edge to select it, and
   double-click an edge to insert a reroute.
 - **Groups and comments.** `group_selection` adds a frame around the
   selected nodes. Dragging a frame's header moves its members, and its
   corner resizes it. `add_comment` adds a sticky note.
-- **Keyboard.** The canvas takes focus and implements
-  `UI::TextInputHandler`. Delete and Backspace delete. Select-all,
-  copy/cut/paste (clipboard text from `Clipboard`), duplicate (the
-  `DuplicateLine` command) and undo/redo (forwarded to the host) work as
-  usual. Arrows nudge the selection, by a larger step with Shift. Enter
-  activates the selected node. Tab walks the nodes and leaves the canvas
-  after the last one. Escape cancels a drag, then closes search, then clears
-  the selection. Typing, or the context menu, opens search; typing then
-  filters the results, Up and Down choose, and Enter adds the node.
+- **Keyboard.** The canvas takes focus as a `UI::KeyInputHandler`, so it
+  gets keys first and keys it doesn't use (editor shortcuts) pass through.
+  Delete and Backspace delete. ⌘/Ctrl-A selects all, -C/-X/-V copy, cut and
+  paste (clipboard text from `Clipboard`), -D duplicates, and -Z, -Shift-Z
+  and -Y go to `on_undo`/`on_redo` (left to the application when unset).
+  Arrows nudge the selection, by a larger step with Shift. Enter activates
+  the selected node. Tab walks the nodes and leaves the canvas after the
+  last one. Escape cancels a drag, then closes search, then clears the
+  selection. Space, Enter with no single selected node, a double click or
+  the context menu opens search; while it is open, typed text filters the
+  results, Up and Down choose, and Enter adds the node.
 - **Accessibility and test ids.** Each visible item has a non-interactive
   semantic node, so the canvas appears in the accessibility tree and in the
   editor's `get_ui`. The test ids are `graph-canvas`, `graph-node:<id>`,
   `graph-port:<node>:<port>`, `graph-edge:<from>-><to>`, `graph-group:<id>`,
   `graph-comment:<id>`, `graph-minimap`, `graph-search` and
-  `graph-search-result:<type>`. `sync` keeps them current after outside
-  changes.
+  `graph-search-result:<type>`. They follow outside changes on the next
+  layout.
 
 `EditorStyle` holds the colors and metrics. Port types and node categories
 without an explicit color get a stable hue derived from their name.
@@ -210,8 +211,12 @@ without an explicit color get a stable hue derived from their name.
 driver = UIGraph::GraphTestDriver.new(editor, 800, 500)
 driver.drag("graph-port:noise:out", "graph-port:levels:in")
 driver.double_click("graph-node:levels")
-driver.type("perl")            # opens search with that query
-driver.command(:newline)       # adds the highlighted result
+driver.key(Garnet::Input::Key::Space)  # opens search
+driver.type("perl")                    # filters it
+driver.key(Garnet::Input::Key::Enter)  # adds the highlighted result
+driver.modifiers = Garnet::Input::Modifiers::Shift
+driver.click("graph-node:noise")       # adds to the selection
+driver.shortcut(Garnet::Input::Key::D) # duplicates
 ```
 
 Run the shard's specs with `crystal spec`. The widget specs need HarfBuzz,
