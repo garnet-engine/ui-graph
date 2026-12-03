@@ -1,0 +1,18 @@
+name: garnet-ui-graph
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+description: Node-graph document model (typed ports, connection rules, invertible JSON operations) and a node-graph editor widget for Garnet UI
+
+dependencies:
+  garnet-ui:
+    github: garnet-engine/ui
+    branch: main
+
+development_dependencies:
+  garnet-text-harfbuzz:
+    github: garnet-engine/text-harfbuzz
+    branch: main
+  harfbuzz:
+    github: garnet-engine/harfbuzz.cr
+    branch: main
