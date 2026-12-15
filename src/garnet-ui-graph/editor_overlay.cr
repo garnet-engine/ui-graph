@@ -38,9 +38,10 @@ module Garnet::UIGraph
       end
       graph.edges.each do |edge|
         next unless (a = pin_position(edge.from)) && (b = pin_position(edge.to))
-        mid = EditorGeometry.bezier_points(a, b, 2)[1]
+        points = edge_points(a, b)
+        mid = points[points.size // 2]
         add_semantic(overlay, Rect.new(mid[0] - 3 / zoom, mid[1] - 3 / zoom, 6 / zoom, 6 / zoom), :button,
-          "#{edge.from} to #{edge.to}", "graph-edge:#{edge.from}->#{edge.to}", graph_space: true)
+          (@edge_caption.try(&.call(edge)) || "#{edge.from} to #{edge.to}"), "graph-edge:#{edge.from}->#{edge.to}", graph_space: true)
       end
       boxes.each_value do |box|
         title = node_title(box.node)
