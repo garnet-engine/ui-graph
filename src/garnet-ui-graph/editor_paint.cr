@@ -126,7 +126,37 @@ module Garnet::UIGraph
       type = graph.effective_type(edge.from) || TypeSystem::ANY
       selected = selection.edges.includes?(edge)
       color = selected ? style.selection : style.type_color(type)
-      paint_bezier(canvas, a, b, color, selected ? 3.0 : 2.0)
+      width = selected ? 3.0 : 2.0
+      if caption = @edge_caption
+        paint_directed(canvas, edge_points(a, b), caption.call(edge), color, width)
+      else
+        paint_bezier(canvas, a, b, color, width)
+      end
+    end
+
+    private def paint_directed(canvas, points, caption : String?, color : Garnet::Color, width : Float64) : Nil
+      wire = P.build do |pen|
+        pen.move_to(*points.first)
+        points.each_with_index { |point, idx| pen.line_to(*point) unless idx.zero? }
+      end
+      canvas.stroke(wire, color, Vector::Stroke.new(width: width, cap: :round))
+      index = points.size // 2
+      x, y = points[index]
+      prev, following = points[index - 1], points[index + 1]
+      angle = ::Math.atan2(following[1] - prev[1], following[0] - prev[0])
+      dx, dy = ::Math.cos(angle), ::Math.sin(angle)
+      head = P.build do |pen|
+        pen.move_to(x + dx * 8, y + dy * 8)
+        pen.line_to(x - dx * 6 - dy * 6, y - dy * 6 + dx * 6)
+        pen.line_to(x - dx * 6 + dy * 6, y - dy * 6 - dx * 6)
+        pen.close
+      end
+      canvas.fill(head, color)
+      return if caption.nil? || caption.empty?
+      space = {(points.first[0] - points.last[0]).abs - 6, 190.0}.min
+      return if space < 54
+      size = (style.font_size / zoom.clamp(0.72, 1.0)).to_f32
+      paint_text(canvas, caption, x - space / 2, y - size - 10, space, size)
     end
 
     private def paint_bezier(canvas, a : Tuple(Float64, Float64), b : Tuple(Float64, Float64), color : Garnet::Color, width : Float64) : Nil

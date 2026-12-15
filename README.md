@@ -221,3 +221,8 @@ driver.shortcut(Garnet::Input::Key::D) # duplicates
 
 Run the shard's specs with `crystal spec`. The widget specs need HarfBuzz,
 FriBidi and libunibreak installed (see `.github/workflows/ci.yml`).
+
+Set `GraphEditor#edge_caption` to a callback from an edge to an optional
+short label to opt into directed connections. The editor draws arrowheads
+and routes return wires below both endpoints. Framing, selection and
+accessibility use the same path. Return nil for an unlabeled arrow.

@@ -133,6 +133,12 @@ module Garnet::UIGraph
     property preview_height = 0.0
     # Optional highlight per node, read every frame (live debugging: the nodes that fired).
     property node_highlight : Proc(Node, Garnet::Color?)?
+    # Directed graphs may opt into arrowheads, captions and a separate return route.
+    property edge_caption : Proc(Edge, String?)?
+
+    private def edge_points(a : Tuple(Float64, Float64), b : Tuple(Float64, Float64))
+      @edge_caption ? EditorGeometry.directed_points(a, b) : EditorGeometry.bezier_points(a, b)
+    end
 
     # Grid that moved and new nodes snap to, in graph units; 0 disables it.
     property snap = 0.0
@@ -311,6 +317,12 @@ module Garnet::UIGraph
       rects = boxes.values.map(&.rect)
       rects.concat(graph.groups.map(&.rect))
       rects.concat(graph.comments.map(&.rect))
+      if @edge_caption
+        graph.edges.each do |edge|
+          next unless (a = pin_position(edge.from)) && (b = pin_position(edge.to))
+          edge_points(a, b).each { |x, y| rects << Rect.new(x - 6, y - 22, 12.0, 28.0) }
+        end
+      end
       EditorGeometry.union(rects)
     end
 
@@ -366,7 +378,7 @@ module Garnet::UIGraph
     private def edge_at(gx : Float64, gy : Float64, tolerance : Float64) : Edge?
       graph.edges.find do |edge|
         next false unless (a = pin_position(edge.from)) && (b = pin_position(edge.to))
-        EditorGeometry.bezier_points(a, b).each_cons_pair.any? do |start, finish|
+        edge_points(a, b).each_cons_pair.any? do |start, finish|
           EditorGeometry.segment_distance(gx, gy, start, finish) <= tolerance
         end
       end
@@ -1187,6 +1199,15 @@ module Garnet::UIGraph
     def self.bezier(a : Tuple(Float64, Float64), b : Tuple(Float64, Float64)) : Tuple(Tuple(Float64, Float64), Tuple(Float64, Float64))
       bend = {(b[0] - a[0]).abs * 0.5, 50.0}.max
       { {a[0] + bend, a[1]}, {b[0] - bend, b[1]} }
+    end
+
+    def self.directed_points(a : Tuple(Float64, Float64), b : Tuple(Float64, Float64)) : Array(Tuple(Float64, Float64))
+      return bezier_points(a, b) if b[0] > a[0] + 16.0
+      bottom = {a[1], b[1]}.max + 72.0
+      right = a[0] + 26.0
+      left = b[0] - 26.0
+      [a, {right - 8, a[1]}, {right, a[1] + 8}, {right, bottom - 8}, {right - 8, bottom},
+       {(left + right) / 2, bottom}, {left + 8, bottom}, {left, bottom - 8}, {left, b[1] + 8}, {left + 8, b[1]}, b]
     end
 
     def self.bezier_points(a : Tuple(Float64, Float64), b : Tuple(Float64, Float64), steps : Int32 = 16) : Array(Tuple(Float64, Float64))

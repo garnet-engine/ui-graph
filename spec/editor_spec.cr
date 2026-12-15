@@ -450,3 +450,15 @@ describe UG::GraphEditor do
     driver.try &.close
   end
 end
+
+describe UG::EditorGeometry do
+  it "separates a return path from its forward connection and keeps the tip facing the input" do
+    points = UG::EditorGeometry.directed_points({400.0, 100.0}, {120.0, 100.0})
+    points.first.should eq({400.0, 100.0})
+    points.last.should eq({120.0, 100.0})
+    points[points.size // 2][1].should be > 150.0
+    points[-2][0].should be < 120.0
+    points[points.size // 2 - 1][0].should be > points[points.size // 2][0]
+    UG::EditorGeometry.directed_points({1.0, 1.0}, {200.0, 30.0}).should eq(UG::EditorGeometry.bezier_points({1.0, 1.0}, {200.0, 30.0}))
+  end
+end
